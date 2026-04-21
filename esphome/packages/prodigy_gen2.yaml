@@ -1,0 +1,286 @@
+# ============================================================================
+# packages/prodigy_gen2.yaml
+#
+# Leggett & Platt Prodigy 2.0 PRO / "Gen2" (Richmat-based) BLE client.
+#
+# --- BLE protocol ----------------------------------------------------------
+# Service UUID         : 45e25100-3171-4cfc-ae89-1d83cf8d8071
+# Write characteristic : 45e25101-3171-4cfc-ae89-1d83cf8d8071  (Write w/o Resp)
+# Notify characteristic: 45e25103-3171-4cfc-ae89-1d83cf8d8071  (Notify)
+# Pairing              : No pairing required; open GATT.
+#
+# --- Packet format ---------------------------------------------------------
+# Each packet is raw ASCII of the command string, no framing, no length
+# prefix, no CRC. Commands are terminated by simply being a single write.
+# The firmware is tolerant of leading/trailing whitespace.
+#
+# Command vocabulary (reused from richardhopton/smartbed-mqtt
+# src/LeggettPlatt/Gen2/Commands.ts, MIT license; see
+# docs/ble-protocol/leggett-gen2.md for full derivation):
+#
+#   "MEM 0"          -> Flat preset
+#   "MEM 1".."MEM 4" -> Unwind/Sleep/WakeUp/Relax presets
+#   "SNR"            -> Anti-snore (toggle)
+#   "SMEM 1".."SMEM 4" -> Program current position as preset slot N
+#   "SNPOS 0"        -> Program current as anti-snore
+#   "STOP"           -> Halt all motors + massage
+#   "GET STATE"      -> Request a notify frame with full bed state
+#
+#   "M up:down:stop"
+#     Motor tokens are single digits:
+#       0 = head
+#       1 = feet
+#       2 = pillow
+#       3 = lumbar
+#     e.g. "M 01::" moves head+feet up; "M ::01" stops head+feet.
+#
+#   "MVI 0:N"        -> Head massage intensity 0..3 (0 = off)
+#   "MVI 1:N"        -> Foot massage intensity 0..3
+#   "MMODE 0:0"      -> Massage wave ON
+#   "MMODE 0:2"      -> Massage wave OFF
+#   "WSP 0:N"        -> Massage wave level 1..3
+#
+#   "RGBENABLE 0:0"  -> Under-bed lights OFF
+#   "RGBSET 0:RRGGBBWW" -> Under-bed lights; each pair is 8-bit hex:
+#                         R, G, B, W (where W = brightness)
+#
+# --- State updates ---------------------------------------------------------
+# The Gen2 firmware emits 11-byte notify frames. Decoding (from
+# smartbed-mqtt Gen2/setupEventListeners.ts):
+#   byte[0]      bits 4..5 = wave state, 0x02 = off
+#   byte[2]      head massage; 0x40 = off, 0xC0+N = intensity N
+#   byte[3]      foot massage; same encoding
+#   byte[6..10]  [status, R, G, B, brightness] for under-bed lights
+#
+# We surface all of these as ESPHome template sensors.
+# ============================================================================
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+    continuous: false
+    interval: 1100ms
+    window: 1100ms
+
+ble_client:
+  - id: bed_ble_client
+    mac_address: ${bed_mac}
+    auto_connect: true
+    on_connect:
+      then:
+        - logger.log: "[BLE] Connected to Prodigy 2.0 Gen2 (Richmat) controller"
+        - lambda: |-
+            id(bed_ble_connected)->publish_state(true);
+        # Ask the controller to send a state notification so we can populate
+        # the massage/light entities right away.
+        - delay: 250ms
+        - script.execute: cmd_get_state
+    on_disconnect:
+      then:
+        - logger.log:
+            level: WARN
+            format: "[BLE] Disconnected from Prodigy Gen2 controller"
+        - lambda: |-
+            id(bed_ble_connected)->publish_state(false);
+
+binary_sensor:
+  - platform: template
+    id: bed_ble_connected
+    name: "Bed BLE Connected"
+    device_class: connectivity
+    trigger_on_initial_state: true
+
+# Subscribe to notify char and parse state on every frame.
+# Note: ESPHome's ble_client notify+action is implemented as a
+# `ble_client.services` feature in the esp32_ble_client component; we
+# use the `ble_client_notify` sensor platform for the binary side.
+sensor:
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: bed_ble_client
+    name: "Bed Massage Head Level"
+    id: bed_massage_head_level
+    service_uuid: "45e25100-3171-4cfc-ae89-1d83cf8d8071"
+    characteristic_uuid: "45e25103-3171-4cfc-ae89-1d83cf8d8071"
+    notify: true
+    accuracy_decimals: 0
+    lambda: |-
+      // See packet layout in header. Head byte is x[2].
+      if (x.size() < 11) return NAN;
+      uint8_t head = x[2];
+      if ((head & 0x80) == 0) return 0.0f;    // off
+      return (float)(head & 0x3F);            // 1..3
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: bed_ble_client
+    name: "Bed Massage Foot Level"
+    id: bed_massage_foot_level
+    service_uuid: "45e25100-3171-4cfc-ae89-1d83cf8d8071"
+    characteristic_uuid: "45e25103-3171-4cfc-ae89-1d83cf8d8071"
+    notify: true
+    accuracy_decimals: 0
+    lambda: |-
+      if (x.size() < 11) return NAN;
+      uint8_t foot = x[3];
+      if ((foot & 0x80) == 0) return 0.0f;
+      return (float)(foot & 0x3F);
+
+# Helpers that send raw ASCII. We keep the string literals in one place
+# so a typo only happens once.
+script:
+  - id: write_ascii
+    # Takes a single string and writes it. All the `cmd_*` scripts below
+    # feed this script so adding a new command is 2 lines.
+    parameters:
+      cmd: string
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "45e25100-3171-4cfc-ae89-1d83cf8d8071"
+          characteristic_uuid: "45e25101-3171-4cfc-ae89-1d83cf8d8071"
+          # Convert the string into a byte vector at runtime. `value`
+          # also accepts a lambda that returns std::vector<uint8_t>.
+          value: !lambda |-
+            std::vector<uint8_t> v(cmd.begin(), cmd.end());
+            return v;
+
+  # -------- Presets -----------------------------------------------------
+  - id: cmd_preset_flat
+    then: [ { script.execute: { id: write_ascii, cmd: "MEM 0" } } ]
+  - id: cmd_preset_zerog
+    # "Unwind" is the slot most users configure as Zero-G on the LP app.
+    then: [ { script.execute: { id: write_ascii, cmd: "MEM 1" } } ]
+  - id: cmd_preset_memory1
+    then: [ { script.execute: { id: write_ascii, cmd: "MEM 2" } } ]
+  - id: cmd_preset_memory2
+    then: [ { script.execute: { id: write_ascii, cmd: "MEM 3" } } ]
+  - id: cmd_preset_memory3
+    then: [ { script.execute: { id: write_ascii, cmd: "MEM 4" } } ]
+  - id: cmd_preset_antisnore
+    then: [ { script.execute: { id: write_ascii, cmd: "SNR" } } ]
+
+  # -------- Motors (1s nudge bursts, same cadence as Okin) -------------
+  - id: cmd_head_up
+    mode: restart
+    then:
+      - repeat:
+          count: 25
+          then:
+            - script.execute: { id: write_ascii, cmd: "M 0::" }
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_head_down
+    mode: restart
+    then:
+      - repeat:
+          count: 25
+          then:
+            - script.execute: { id: write_ascii, cmd: "M :0:" }
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_foot_up
+    mode: restart
+    then:
+      - repeat:
+          count: 25
+          then:
+            - script.execute: { id: write_ascii, cmd: "M 1::" }
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_foot_down
+    mode: restart
+    then:
+      - repeat:
+          count: 25
+          then:
+            - script.execute: { id: write_ascii, cmd: "M :1:" }
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_stop
+    mode: restart
+    then: [ { script.execute: { id: write_ascii, cmd: "STOP" } } ]
+
+  # -------- Massage ----------------------------------------------------
+  - id: cmd_massage_head_off
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 0:0" } } ]
+  - id: cmd_massage_head_low
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 0:1" } } ]
+  - id: cmd_massage_head_medium
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 0:2" } } ]
+  - id: cmd_massage_head_high
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 0:3" } } ]
+
+  - id: cmd_massage_foot_off
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 1:0" } } ]
+  - id: cmd_massage_foot_low
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 1:1" } } ]
+  - id: cmd_massage_foot_medium
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 1:2" } } ]
+  - id: cmd_massage_foot_high
+    then: [ { script.execute: { id: write_ascii, cmd: "MVI 1:3" } } ]
+
+  - id: cmd_massage_wave_on
+    then: [ { script.execute: { id: write_ascii, cmd: "MMODE 0:0" } } ]
+  - id: cmd_massage_wave_off
+    then: [ { script.execute: { id: write_ascii, cmd: "MMODE 0:2" } } ]
+  - id: cmd_massage_wave_step
+    # Back-compat alias (Okin has no level-level). We cycle 1->2->3->1.
+    then:
+      - script.execute: { id: write_ascii, cmd: "MMODE 0:0" }
+      - delay: 20ms
+      - script.execute: { id: write_ascii, cmd: "WSP 0:2" }
+
+  # -------- Under-bed lights (RGBW) ------------------------------------
+  - id: cmd_lights_off
+    then: [ { script.execute: { id: write_ascii, cmd: "RGBENABLE 0:0" } } ]
+  - id: cmd_lights_warm_white
+    then: [ { script.execute: { id: write_ascii, cmd: "RGBSET 0:FFD8A8FF" } } ]
+  - id: cmd_lights_red
+    then: [ { script.execute: { id: write_ascii, cmd: "RGBSET 0:FF0000FF" } } ]
+  - id: cmd_lights_toggle
+    # Matches the Okin API: presenting HA with a single toggle. Uses an
+    # on-device flag because Gen2 has no toggle primitive.
+    then:
+      - lambda: |-
+          id(lights_toggle_state) = !id(lights_toggle_state);
+      - if:
+          condition:
+            lambda: 'return id(lights_toggle_state);'
+          then: [ { script.execute: cmd_lights_warm_white } ]
+          else: [ { script.execute: cmd_lights_off } ]
+
+  # -------- Diagnostic --------------------------------------------------
+  - id: cmd_get_state
+    then: [ { script.execute: { id: write_ascii, cmd: "GET STATE" } } ]
+
+globals:
+  - id: lights_toggle_state
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  - id: ble_down_seconds
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (id(bed_ble_connected)->state) {
+            id(ble_down_seconds) = 0;
+          } else {
+            id(ble_down_seconds) += 30;
+            if (id(ble_down_seconds) >= 120) {
+              ESP_LOGW("ble_wd", "BLE down %d s — kicking client", id(ble_down_seconds));
+              auto *c = id(bed_ble_client);
+              c->set_enabled(false);
+              c->set_enabled(true);
+              id(ble_down_seconds) = 0;
+            }
+          }

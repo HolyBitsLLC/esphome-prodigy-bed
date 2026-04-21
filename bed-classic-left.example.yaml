@@ -1,0 +1,42 @@
+# ============================================================================
+# espbedleft_classic.yaml - ESPHome entry point for the LEFT bed controller
+#                           using Bluetooth Classic (SPP/RFCOMM).
+#
+# Hardware : M5Stack ATOM Lite (original ESP32, BT Classic + BLE + WiFi)
+# Target   : Leggett & Platt Prodigy 2.0 adjustable base, Bluegiga BT module
+# Hostname : espbedleft
+# Protocol : Bluetooth Classic SPP UUID 00001101-0000-1000-8000-00805F9B34FB
+#            FurniBus 8-byte packets over RFCOMM serial stream.
+#
+# Why Classic BT?
+# ===============
+# The Prodigy 2.0 control box under the bed uses a Bluegiga Technologies
+# module (OUI 88:6B:0F) that speaks Bluetooth Classic (BR/EDR) only — NOT
+# BLE. The ESP32-C6 (NanoC6) has no Classic BT radio and cannot talk to it.
+# Only the original ESP32 supports Classic BT + WiFi simultaneously.
+#
+# Protocol details: see docs/FURNIBUS_PROTOCOL.md
+#
+# Pairing:
+#   1. Unplug bed from wall for 60 seconds
+#   2. Plug back in — Bluetooth LED on the under-bed box will glow
+#   3. Device will bond with default passcode 4321
+#   4. Bed accepts only ONE Bluetooth connection at a time
+# ============================================================================
+
+substitutions:
+  device_name: espbedleft
+  friendly_name: ESP Bed Left
+  project_name: "holybits.prodigy-bed"
+  project_version: "0.2.0"
+
+  # MAC of the bed's Bluegiga Bluetooth Classic module. Must match exactly.
+  bed_mac: "88:6B:0F:AA:BB:CC"
+  # Bluetooth Classic passcode (numeric string).
+  bed_pin: "4321"
+
+packages:
+  base: !include esphome/packages/base_atom_lite.yaml
+  status: !include esphome/packages/status_led_atom_lite.yaml
+  prodigy: !include esphome/packages/prodigy_classic_bt.yaml
+  ha_entities: !include esphome/packages/ha_entities_classic.yaml

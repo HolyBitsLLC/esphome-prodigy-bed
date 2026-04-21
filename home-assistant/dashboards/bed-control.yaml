@@ -1,0 +1,202 @@
+# =====================================================================
+# Lovelace dashboard for the ESPHome Prodigy bed.
+#
+# Stock Home Assistant cards only — no HACS, no custom-button-card,
+# no mushroom required.
+#
+# How press-and-hold works
+# ------------------------
+#   * tap_action     → pulses the motor for the slider value
+#                      (`number.<dev>_bed_motion_duration`, default 1 s).
+#   * hold_action    → pulses for ~5x the slider value, by temporarily
+#                      bumping the slider before the press and restoring
+#                      it after. This is implemented via a HA script so
+#                      no firmware changes are required.
+#
+# Setup
+# -----
+#   1. Replace `<dev>` (or just `espbedleft`) below with your device's
+#      device_name from your ESPHome YAML.
+#   2. Settings → Dashboards → Add → New from scratch → Open in raw
+#      configuration editor → paste this file → save.
+#   3. Add the helper script in `home-assistant/packages/bed-helpers.yaml`
+#      (or in your `configuration.yaml`) before importing the dashboard.
+# =====================================================================
+
+title: Bed
+icon: mdi:bed
+path: bed
+type: sections
+max_columns: 3
+sections:
+
+  # ---- Status row --------------------------------------------------
+  - type: grid
+    columns: 2
+    cards:
+      - type: entity
+        entity: binary_sensor.espbedleft_bed_bt_connected
+        name: Bluetooth
+        state_color: true
+      - type: entity
+        entity: sensor.espbedleft_bed_controller_uptime
+        name: Uptime
+        icon: mdi:clock-outline
+
+  # ---- Motion pad (press-and-hold capable) -------------------------
+  - type: grid
+    title: Motion (tap = step, hold = sustained)
+    columns: 2
+    cards:
+      - type: button
+        name: Head Up
+        icon: mdi:arrow-up-bold-circle
+        show_state: false
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.espbedleft_bed_head_up
+        hold_action:
+          action: call-service
+          service: script.bed_motion_long_press
+          data:
+            entity_id: button.espbedleft_bed_head_up
+            duration_multiplier: 5
+      - type: button
+        name: Foot Up
+        icon: mdi:arrow-up-bold-circle-outline
+        show_state: false
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.espbedleft_bed_foot_up
+        hold_action:
+          action: call-service
+          service: script.bed_motion_long_press
+          data:
+            entity_id: button.espbedleft_bed_foot_up
+            duration_multiplier: 5
+      - type: button
+        name: Head Down
+        icon: mdi:arrow-down-bold-circle
+        show_state: false
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.espbedleft_bed_head_down
+        hold_action:
+          action: call-service
+          service: script.bed_motion_long_press
+          data:
+            entity_id: button.espbedleft_bed_head_down
+            duration_multiplier: 5
+      - type: button
+        name: Foot Down
+        icon: mdi:arrow-down-bold-circle-outline
+        show_state: false
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.espbedleft_bed_foot_down
+        hold_action:
+          action: call-service
+          service: script.bed_motion_long_press
+          data:
+            entity_id: button.espbedleft_bed_foot_down
+            duration_multiplier: 5
+      - type: button
+        name: STOP
+        icon: mdi:stop-circle
+        icon_height: 64px
+        tap_action:
+          action: call-service
+          service: button.press
+          target:
+            entity_id: button.espbedleft_bed_stop
+
+  # ---- Motion duration slider --------------------------------------
+  - type: grid
+    title: Motion duration
+    columns: 1
+    cards:
+      - type: tile
+        entity: number.espbedleft_bed_motion_duration
+        features:
+          - type: numeric-input
+            style: slider
+
+  # ---- Presets -----------------------------------------------------
+  - type: grid
+    title: Presets
+    columns: 3
+    cards:
+      - type: button
+        entity: button.espbedleft_bed_preset_flat
+        name: Flat
+        icon: mdi:bed-empty
+        show_state: false
+        tap_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_preset_flat } }
+      - type: button
+        entity: button.espbedleft_bed_preset_zero_g
+        name: Zero-G
+        icon: mdi:rotate-orbit
+        show_state: false
+        tap_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_preset_zero_g } }
+      - type: button
+        entity: switch.espbedleft_bed_preset_anti_snore
+        name: Anti-Snore
+        icon: mdi:sleep
+        show_state: false
+        tap_action: { action: toggle }
+      - type: button
+        entity: button.espbedleft_bed_preset_memory_1
+        name: Memory 1
+        icon: mdi:numeric-1-box
+        tap_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_preset_memory_1 } }
+        hold_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_save_to_memory_1 } }
+      - type: button
+        entity: button.espbedleft_bed_preset_memory_2
+        name: Memory 2
+        icon: mdi:numeric-2-box
+        tap_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_preset_memory_2 } }
+        hold_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_save_to_memory_2 } }
+      - type: button
+        entity: button.espbedleft_bed_preset_memory_3
+        name: Memory 3
+        icon: mdi:numeric-3-box
+        tap_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_preset_memory_3 } }
+        hold_action: { action: call-service, service: button.press, target: { entity_id: button.espbedleft_bed_save_to_memory_3 } }
+
+  # ---- Massage -----------------------------------------------------
+  - type: grid
+    title: Massage
+    columns: 2
+    cards:
+      - type: entities
+        title: Levels
+        entities:
+          - entity: select.espbedleft_bed_massage_head
+            name: Head
+          - entity: select.espbedleft_bed_massage_foot
+            name: Foot
+      - type: entities
+        title: Modes
+        entities:
+          - entity: switch.espbedleft_bed_massage_wave_mode_toggle
+            name: Wave mode
+          - entity: switch.espbedleft_bed_massage_power_toggle
+            name: Power
+
+  # ---- Lights ------------------------------------------------------
+  - type: grid
+    title: Under-bed lights
+    columns: 1
+    cards:
+      - type: tile
+        entity: switch.espbedleft_bed_under_bed_lights
+        name: Under-Bed Lights
+        icon: mdi:lightbulb

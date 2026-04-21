@@ -1,0 +1,128 @@
+# ============================================================================
+# packages/status_led_atom_lite.yaml
+#
+# M5Stack ATOM Lite onboard SK6812 (GPIO27) + button (GPIO39).
+# Same state machine as the NanoC6 variant but with ATOM Lite pins.
+#
+# State machine:
+#   red         no WiFi
+#   orange      WiFi up but HA API not connected
+#   yellow      API up but BT Classic not connected to bed
+#   green       everything connected
+# ============================================================================
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_rgb
+    name: "Status LED"
+    pin: GPIO27
+    num_leds: 1
+    rgb_order: GRB
+    chipset: SK6812
+    default_transition_length: 0s
+    restore_mode: ALWAYS_OFF
+    gamma_correct: 1.0
+    color_correct: [30%, 30%, 30%, 30%]   # Dim — it's a bedroom.
+
+binary_sensor:
+  - platform: gpio
+    id: boot_btn
+    pin:
+      number: GPIO39
+      mode: INPUT
+      inverted: true
+    name: "Atom Button"
+    on_multi_click:
+      - timing:
+          - ON for at most 0.5s
+          - OFF for at most 0.5s
+          - ON for at most 0.5s
+          - OFF for at least 0.5s
+        then:
+          - lambda: |-
+              // Double tap toggles the bed BT link manually.
+              auto *bed = id(prodigy_bed);
+              if (bed->is_connected()) {
+                ESP_LOGI("btn", "Double tap: disconnecting BT Classic");
+                bed->disconnect();
+              } else {
+                ESP_LOGI("btn", "Double tap: forcing BT Classic connect");
+                bed->connect();
+              }
+      - timing:
+          - ON for at most 1s
+          - OFF for at least 0.5s
+        then:
+          - logger.log: "Short tap: restarting device"
+          - button.press: restart_btn
+      - timing:
+          - ON for at least 5s
+        then:
+          - logger.log: "Long hold: restarting device"
+          - button.press: restart_btn
+
+button:
+  - platform: restart
+    id: restart_btn
+    name: "Restart"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      id: wifi_ip
+    mac_address:
+      name: "MAC Address"
+      id: wifi_mac
+    ssid:
+      name: "Connected SSID"
+      id: wifi_ssid_text
+    bssid:
+      name: "Connected BSSID"
+      id: wifi_bssid_text
+
+interval:
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - light.turn_on:
+                id: status_rgb
+                red: 1.0
+                green: 0.0
+                blue: 0.0
+                brightness: 100%
+          else:
+            - if:
+                condition:
+                  not:
+                    api.connected:
+                then:
+                  - light.turn_on:
+                      id: status_rgb
+                      red: 1.0
+                      green: 0.4
+                      blue: 0.0
+                      brightness: 100%
+                else:
+                  - if:
+                      condition:
+                        lambda: |-
+                          return id(bed_bt_connected)->state;
+                      then:
+                        - light.turn_on:
+                            id: status_rgb
+                            red: 0.0
+                            green: 1.0
+                            blue: 0.0
+                            brightness: 100%
+                      else:
+                        - light.turn_on:
+                            id: status_rgb
+                            red: 1.0
+                            green: 1.0
+                            blue: 0.0
+                            brightness: 100%

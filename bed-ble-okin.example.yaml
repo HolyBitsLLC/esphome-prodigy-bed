@@ -1,0 +1,56 @@
+# ============================================================================
+# espbedleft.yaml - ESPHome entry point for the LEFT bed's controller.
+#
+# Hardware : M5Stack NanoC6 (ESP32-C6, RISC-V, BLE 5.0 + WiFi 6)
+# Target   : Leggett & Platt Prodigy 2.0 adjustable base BLE control box
+# Hostname : espbedleft
+# FQDN     : espbedleft.example.lan  (UniFi + external-dns publish
+#            LAN-only A record via the harvester-argo DNS zone)
+# mDNS     : espbedleft.local
+#
+# The bed control box is paired point-to-point. It accepts exactly ONE BLE
+# central at a time, so while this device is connected the physical remote
+# and the "LP Control" phone app will be ignored. Disconnect (power-cycle
+# this board or disable its `ble_client`) to hand control back.
+#
+# This repo ships TWO device variants — the Prodigy 2.0 generation line
+# was split in the field between:
+#
+#   * "Okin"   - 62741523-52f9-8864-b1ab-3b3a8d65950b service; int32 bitfield
+#                commands. Older boxes, ~2018-2021 production.
+#   * "Gen2"   - 45e25100-3171-4cfc-ae89-1d83cf8d8071 service; ASCII string
+#                commands. Newer "Richmat" control boxes in Prodigy 2.0 PRO
+#                and later refresh runs.
+#
+# The `prodigy_variant` substitution below selects which package is
+# included. Use `scripts/discover_bed.sh` to figure out which variant you
+# have before the first flash.
+#
+# Reverse-engineering credit: the BLE command tables are reused (with
+# attribution in docs/ble-protocol/) from richardhopton/smartbed-mqtt
+# (MIT-licensed), specifically src/LeggettPlatt/Gen2 and src/LeggettPlatt/Okin.
+# ============================================================================
+
+substitutions:
+  device_name: espbedleft
+  friendly_name: ESP Bed Left
+  project_name: "holybits.prodigy-bed"
+  project_version: "0.1.0"
+
+  # --- Per-bed configuration (override via secrets or packages/bed_left.yaml).
+  # MAC of the Prodigy control box. Must be lowercase, colons.
+  # Use scripts/discover_bed.sh to find it. Fallback left here just so
+  # `esphome config` passes with stub values.
+  bed_mac: "88:6B:0F:AA:BB:CC"
+  # Variant: "okin" or "gen2". Default to okin (Prodigy 2.0 classic).
+  prodigy_variant: "okin"
+
+packages:
+  base: !include esphome/packages/base.yaml
+  status: !include esphome/packages/status_led.yaml
+  # The Okin and Gen2 packages are mutually exclusive. Switch the
+  # uncommented include below to flip variants. The deploy workflow
+  # also sed-flips this line based on BED_VARIANT.
+  prodigy: !include esphome/packages/prodigy_okin.yaml
+  # prodigy: !include esphome/packages/prodigy_gen2.yaml
+  ha_entities: !include esphome/packages/ha_entities.yaml

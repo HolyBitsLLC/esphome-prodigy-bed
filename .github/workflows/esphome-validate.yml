@@ -1,0 +1,38 @@
+name: ESPHome validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  esphome-config:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - bed-classic-left.example.yaml
+          - bed-classic-right.example.yaml
+          - bed-ble-okin.example.yaml
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate dummy secrets.yaml
+        run: |
+          cat > secrets.yaml <<'EOF'
+          wifi_ssid: "ci-ssid"
+          wifi_password: "ci-password-12345"
+          wifi_ap_password: "ci-ap-password-12345"
+          api_encryption_key: "L8XnyHzDqXYZ8WvA7QH1IzG0a3kXJQa4Z1bcdef0123="
+          ota_password: "ci-ota-password"
+          EOF
+
+      - name: Run esphome config
+        uses: esphome/build-action@v6
+        with:
+          yaml-file: ${{ matrix.config }}
+          version: latest
+          complete-manifest: false

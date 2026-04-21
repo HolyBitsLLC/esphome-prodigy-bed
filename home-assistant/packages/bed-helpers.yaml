@@ -1,0 +1,80 @@
+# =====================================================================
+# Home Assistant helper script that powers the dashboard's
+# press-and-hold motion pad.
+#
+# How to install
+# --------------
+# 1. Drop this file into your HA `packages/` directory and ensure
+#    `homeassistant: { packages: !include_dir_named packages }` is in
+#    `configuration.yaml`. (Or paste the `script:` block straight into
+#    your existing `scripts.yaml`.)
+# 2. Restart Home Assistant.
+# 3. Import `home-assistant/dashboards/bed-control.yaml` (it calls
+#    `script.bed_motion_long_press`).
+#
+# What it does
+# ------------
+# When the user presses-and-holds a Head/Foot Up/Down button on the
+# dashboard, Lovelace fires `script.bed_motion_long_press` with two
+# arguments:
+#
+#   entity_id            : the underlying ESPHome bed motion button
+#                          (e.g. button.espbedleft_bed_head_up)
+#   duration_multiplier  : how many extra seconds to drive the motor
+#                          (5 = roughly 5x a normal tap)
+#
+# The script:
+#   1. Records the current value of `number.<dev>_bed_motion_duration`.
+#   2. Bumps it up by the multiplier.
+#   3. Presses the underlying motion button (which now drives the motor
+#      for the new, longer duration).
+#   4. Restores the slider to the original value.
+#
+# All beds that use this firmware have a slider entity named
+# `number.<device_name>_bed_motion_duration` — the script discovers it
+# automatically by replacing the `_bed_<motion>` suffix on the entity
+# id with `_bed_motion_duration`.
+# =====================================================================
+
+script:
+  bed_motion_long_press:
+    alias: "Bed: long-press motion"
+    mode: parallel
+    max: 4
+    fields:
+      entity_id:
+        description: "Underlying ESPHome bed motion button entity id"
+        required: true
+        example: "button.espbedleft_bed_head_up"
+      duration_multiplier:
+        description: "Multiplier applied to the configured slider duration"
+        required: false
+        default: 5
+    sequence:
+      - variables:
+          slider_entity: >-
+            {% set parts = entity_id.split('_bed_') %}
+            number.{{ parts[0].split('.')[1] }}_bed_motion_duration
+          original: "{{ states(slider_entity) | float(1.0) }}"
+          new_value: >-
+            {{ [original * (duration_multiplier | float(5)), 10.0] | min }}
+
+      - service: number.set_value
+        target:
+          entity_id: "{{ slider_entity }}"
+        data:
+          value: "{{ new_value }}"
+
+      - service: button.press
+        target:
+          entity_id: "{{ entity_id }}"
+
+      # Wait for the motion to finish before restoring the slider.
+      - delay:
+          milliseconds: "{{ (new_value * 1000) | int + 250 }}"
+
+      - service: number.set_value
+        target:
+          entity_id: "{{ slider_entity }}"
+        data:
+          value: "{{ original }}"

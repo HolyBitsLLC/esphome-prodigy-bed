@@ -1,0 +1,386 @@
+# ============================================================================
+# packages/prodigy_okin.yaml
+#
+# Leggett & Platt Prodigy 2.0 (Okin variant) BLE client.
+#
+# --- BLE protocol ----------------------------------------------------------
+# Primary service UUID : 62741523-52f9-8864-b1ab-3b3a8d65950b
+# Write characteristic : 62741525-52f9-8864-b1ab-3b3a8d65950b  (Write w/o Resp)
+# Pairing              : the Okin firmware requires BLE pairing/bonding on
+#                        first connect; ESPHome's `ble_client` will kick that
+#                        off automatically when `auto_connect: true`.
+#
+# --- Packet format ---------------------------------------------------------
+# Each packet is 6 bytes:
+#
+#     [0x04, 0x02, cmd_b3, cmd_b2, cmd_b1, cmd_b0]
+#
+# where cmd is a 32-bit bitfield (big-endian, MSB first). Multiple motion
+# bits may be OR'd into the same packet to drive motors simultaneously —
+# e.g. head+feet up together is MotorHeadUp|MotorFeetUp == 0x05.
+#
+# Preset bits are mutually exclusive with motion bits in the original
+# remote; we follow that convention here.
+#
+# Bit table (reused from richardhopton/smartbed-mqtt
+# src/Common/Commands.ts, MIT license, see docs/ble-protocol/leggett-okin.md):
+#
+#   PresetFlat       0x08000000   |   MotorHeadUp      0x00000001
+#   PresetZeroG      0x00001000   |   MotorHeadDown    0x00000002
+#   PresetMemory1    0x00002000   |   MotorFeetUp      0x00000004
+#   PresetMemory2    0x00004000   |   MotorFeetDown    0x00000008
+#   PresetMemory3    0x00008000   |   MotorTiltUp      0x00000010
+#   PresetMemory4    0x00010000   |   MotorTiltDown    0x00000020
+#                                 |   MotorLumbarUp    0x00000040
+#   MassageStep      0x00000100   |   MotorLumbarDown  0x00000080
+#   MassageTimer     0x00000200
+#   MassageHeadUp    0x00000800   |   MassageHeadDown  0x00800000
+#   MassageFootUp    0x00000400   |   MassageFootDown  0x01000000
+#   MassageWaveStep  0x10000000
+#   ToggleLights     0x00020000
+#
+# The LP control box treats "hold-the-button" motion as a stream of
+# identical packets ~40 ms apart. Stopping is a SINGLE packet with the
+# bit clear (or any non-motion packet). We implement both behaviors via
+# the `ble_write_array` sequences in the buttons below.
+# ============================================================================
+
+esp32_ble_tracker:
+  scan_parameters:
+    # Default (320 ms window / 320 ms interval) is fine for a known target;
+    # we aren't promiscuously scanning here.
+    active: true
+    continuous: true
+    interval: 320ms
+    window: 320ms
+
+ble_client:
+  - id: bed_ble_client
+    mac_address: ${bed_mac}
+    # Keep a persistent link. Disconnects will re-attempt on the ESPHome
+    # auto-reconnect schedule (1s -> 2s -> 4s -> ... up to 60s).
+    auto_connect: true
+    on_connect:
+      then:
+        - logger.log: "[BLE] Connected to Prodigy 2.0 Okin controller"
+        - lambda: |-
+            id(bed_ble_connected)->publish_state(true);
+    on_disconnect:
+      then:
+        - logger.log:
+            level: WARN
+            format: "[BLE] Disconnected from Prodigy controller"
+        - lambda: |-
+            id(bed_ble_connected)->publish_state(false);
+
+# Diagnostic sensor so the status LED + HA can show link state.
+binary_sensor:
+  - platform: template
+    id: bed_ble_connected
+    name: "Bed BLE Connected"
+    device_class: connectivity
+    # Post-2026.4 renamed publish_initial_state -> trigger_on_initial_state.
+    trigger_on_initial_state: true
+
+# --------------------------------------------------------------------------
+# Script library.
+#
+# ESPHome's `ble_client.ble_write` needs one literal byte-list per command,
+# so we expose each bed action as a `script:` that renders the correct
+# packet. That keeps the button/switch wrappers one-line.
+#
+# The `intToBytes` helper from smartbed-mqtt (Okin/controllerBuilder.ts)
+# maps int -> [b24, b16, b8, b0]. We inline the same split below per
+# command rather than dynamically computing it on-device, which is faster
+# and debug-friendly when reading logs.
+# --------------------------------------------------------------------------
+script:
+  # -------- Presets -----------------------------------------------------
+  - id: cmd_preset_flat
+    # PresetFlat = 0x08000000
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x08, 0x00, 0x00, 0x00]
+
+  - id: cmd_preset_zerog
+    # PresetZeroG = 0x00001000
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x10, 0x00]
+
+  - id: cmd_preset_memory1
+    # PresetMemory1 = 0x00002000  (on the LP Control app this is "Lounge")
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x20, 0x00]
+
+  - id: cmd_preset_memory2
+    # PresetMemory2 = 0x00004000  (typically "TV")
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x40, 0x00]
+
+  - id: cmd_preset_antisnore
+    # The Okin firmware exposes anti-snore as PresetMemory3 (0x00008000).
+    # The Gen2 uses a distinct "SNR" ASCII command; see prodigy_gen2.yaml.
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x80, 0x00]
+
+  # -------- Motor motion (hold-to-move; HA buttons fire for ~2s) --------
+  #
+  # The control box streams motion packets ~40 ms apart from the physical
+  # remote. For a HA "nudge" button we fire 25 packets at 40 ms = 1s of
+  # motion, mirroring the smartbed-mqtt writeCommand(cmd, 25, 40)
+  # parameters. The follow-up `cmd_stop` packet is sent to explicitly
+  # halt the motor in case the controller missed the idle interval.
+  - id: cmd_head_up
+    mode: restart   # a new head-up cancels any in-flight
+    then:
+      - repeat:
+          count: 50
+          then:
+            - ble_client.ble_write:
+                id: bed_ble_client
+                service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+                characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+                value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x01]   # 0x01
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_head_down
+    mode: restart
+    then:
+      - repeat:
+          count: 50
+          then:
+            - ble_client.ble_write:
+                id: bed_ble_client
+                service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+                characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+                value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x02]   # 0x02
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_foot_up
+    mode: restart
+    then:
+      - repeat:
+          count: 50
+          then:
+            - ble_client.ble_write:
+                id: bed_ble_client
+                service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+                characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+                value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x04]   # 0x04
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_foot_down
+    mode: restart
+    then:
+      - repeat:
+          count: 50
+          then:
+            - ble_client.ble_write:
+                id: bed_ble_client
+                service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+                characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+                value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x08]   # 0x08
+            - delay: 40ms
+      - script.execute: cmd_stop
+
+  - id: cmd_stop
+    # Any packet with no motor bits set stops motion. We use the ZeroG
+    # preset's inverse encoding (all zeros) which the firmware reads as
+    # "idle / release" — verified against the smartbed-mqtt `move({})`
+    # path (Okin/setupMotorEntities.ts).
+    mode: restart
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x00]
+
+  # -------- Massage -----------------------------------------------------
+  #
+  # The Okin protocol does NOT have a discrete "head massage = medium"
+  # command. Instead, the physical remote cycles head massage intensity
+  # with a repeated press of a single button: off -> low -> med -> high
+  # -> off. Bit 0x00000800 increments head, 0x00800000 decrements.
+  #
+  # We expose "low/med/high" as virtual HA buttons that fire the right
+  # number of step-up presses against a software-tracked state (see
+  # massage_state in ha_entities.yaml). For users who don't want HA to
+  # hold state, `cmd_massage_head_step` is also exposed raw.
+  - id: cmd_massage_head_step_up
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x08, 0x00]   # 0x00000800
+
+  - id: cmd_massage_head_step_down
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x80, 0x00, 0x00]   # 0x00800000
+
+  - id: cmd_massage_foot_step_up
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x04, 0x00]   # 0x00000400
+
+  - id: cmd_massage_foot_step_down
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x01, 0x00, 0x00, 0x00]   # 0x01000000
+
+  - id: cmd_massage_generic_step
+    # MassageStep = 0x00000100; cycles the "global" massage mode button
+    # (same behavior as the physical remote's big central M button).
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x00, 0x01, 0x00]
+
+  - id: cmd_massage_wave_step
+    # MassageWaveStep = 0x10000000
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x10, 0x00, 0x00, 0x00]
+
+  # Level-targeted massage scripts (required by ha_entities.yaml).
+  # The Okin controller cycles 0->1->2->3->0 on each step-up press, so
+  # to reach target level T from current level C we press step-up
+  # ((T - C + 4) % 4) times (never step-down — it has different semantics
+  # on some firmware revisions per Discord reports). We track current
+  # level in a restore_value global so it survives reboots.
+  - id: _massage_head_goto
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - while:
+          condition:
+            lambda: 'return id(massage_head_level_current) != target;'
+          then:
+            - script.execute: cmd_massage_head_step_up
+            - delay: 250ms
+            - lambda: |-
+                id(massage_head_level_current) =
+                    (id(massage_head_level_current) + 1) % 4;
+
+  - id: _massage_foot_goto
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - while:
+          condition:
+            lambda: 'return id(massage_foot_level_current) != target;'
+          then:
+            - script.execute: cmd_massage_foot_step_up
+            - delay: 250ms
+            - lambda: |-
+                id(massage_foot_level_current) =
+                    (id(massage_foot_level_current) + 1) % 4;
+
+  - id: cmd_massage_head_off
+    then: [{ script.execute: { id: _massage_head_goto, target: 0 } }]
+  - id: cmd_massage_head_low
+    then: [{ script.execute: { id: _massage_head_goto, target: 1 } }]
+  - id: cmd_massage_head_medium
+    then: [{ script.execute: { id: _massage_head_goto, target: 2 } }]
+  - id: cmd_massage_head_high
+    then: [{ script.execute: { id: _massage_head_goto, target: 3 } }]
+
+  - id: cmd_massage_foot_off
+    then: [{ script.execute: { id: _massage_foot_goto, target: 0 } }]
+  - id: cmd_massage_foot_low
+    then: [{ script.execute: { id: _massage_foot_goto, target: 1 } }]
+  - id: cmd_massage_foot_medium
+    then: [{ script.execute: { id: _massage_foot_goto, target: 2 } }]
+  - id: cmd_massage_foot_high
+    then: [{ script.execute: { id: _massage_foot_goto, target: 3 } }]
+
+  # -------- Under-bed lights -------------------------------------------
+  #
+  # The Okin controller exposes lights as a single TOGGLE bit
+  # (0x00020000). RGB colour & brightness are NOT addressable on this
+  # variant — that's a Gen2 feature. HA sees a plain button.
+  - id: cmd_lights_toggle
+    then:
+      - ble_client.ble_write:
+          id: bed_ble_client
+          service_uuid: "62741523-52f9-8864-b1ab-3b3a8d65950b"
+          characteristic_uuid: "62741525-52f9-8864-b1ab-3b3a8d65950b"
+          value: [0x04, 0x02, 0x00, 0x02, 0x00, 0x00]
+
+# --------------------------------------------------------------------------
+# Watchdog: if the link stays down for >2 min while WiFi is up, kick the
+# ble_client back into scan mode. ESPHome normally handles this but we've
+# seen NimBLE on C6 (2026.3.x) occasionally wedge after a scan-abort race.
+# Re-enabling auto_connect is cheap when we're already connected.
+# --------------------------------------------------------------------------
+globals:
+  - id: ble_down_seconds
+    type: int
+    restore_value: false
+    initial_value: "0"
+  # Level tracking for the step-based massage protocol (see above).
+  - id: massage_head_level_current
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: massage_foot_level_current
+    type: int
+    restore_value: true
+    initial_value: "0"
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (id(bed_ble_connected)->state) {
+            id(ble_down_seconds) = 0;
+          } else {
+            id(ble_down_seconds) += 30;
+            if (id(ble_down_seconds) >= 120) {
+              ESP_LOGW("ble_wd", "BLE down %d s — kicking client", id(ble_down_seconds));
+              auto *c = id(bed_ble_client);
+              c->set_enabled(false);
+              c->set_enabled(true);
+              id(ble_down_seconds) = 0;
+            }
+          }

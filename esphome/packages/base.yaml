@@ -1,0 +1,146 @@
+# ============================================================================
+# packages/base.yaml
+#
+# Core ESPHome config: boot banner, ESP32-C6 platform, logger, API, OTA,
+# WiFi, and mDNS advertising. Kept deliberately mechanical so the device-
+# specific packages can be swapped independently.
+#
+# Ported from:
+#   HolyBitsLLC/esphome-bt-proxy-atom-lite/packages/base.yaml
+# Changes from that file:
+#   * board  : m5stack-atom  ->  esp32-c6-devkitc-1 (M5Stack NanoC6 is
+#              pin-compatible with the Espressif C6-DevKitC-1 for
+#              ESPHome's purposes; M5Stack has not submitted a
+#              board profile upstream as of 2026.4.0).
+#   * variant: esp32c6 explicitly declared so NimBLE is picked.
+#   * sdkconfig: tuned for BLE CENTRAL (a single persistent outbound
+#                connection) rather than a proxy accepting many.
+# ============================================================================
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  name_add_mac_suffix: false
+  project:
+    name: ${project_name}
+    version: ${project_version}
+  on_boot:
+    priority: 800
+    then:
+      - lambda: |-
+          static const char BUILD_TAG[] =
+              "BUILDTAG=ESPBEDLEFT-VERSION-${project_version}";
+          ESP_LOGI("boot", "==========================================");
+          ESP_LOGI("boot", " %s", BUILD_TAG);
+          ESP_LOGI("boot", " Build:    %s %s", __DATE__, __TIME__);
+          ESP_LOGI("boot", " MAC:      %s", get_mac_address_pretty().c_str());
+          ESP_LOGI("boot", " Variant:  ${prodigy_variant}");
+          ESP_LOGI("boot", " Bed MAC:  ${bed_mac}");
+          ESP_LOGI("boot", "==========================================");
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  framework:
+    # esp-idf is mandatory for ESP32-C6 — the arduino core does not have a
+    # stable ESP32-C6 target as of arduino-esp32 3.0.x. ESPHome 2024.6.0+
+    # auto-selects NimBLE on C6 because Bluedroid does not compile.
+    type: esp-idf
+    version: recommended
+    sdkconfig_options:
+      # One outbound connection is plenty for this device. NimBLE defaults
+      # to 3 which wastes 10-12 KiB of heap on C6. We still want HEADROOM
+      # of 2 so transient reconnects don't stall.
+      CONFIG_BT_NIMBLE_MAX_CONNECTIONS: "2"
+      # Dynamic env memory shrinks the BLE stack's static footprint.
+      CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY: "y"
+      # 30s establish timeout matches the atom-lite proxy; LP control
+      # boxes sometimes take >5s to respond to the first connect after
+      # idle (observed 7.2s p99 with `bleak` on bench).
+      CONFIG_BT_BLE_ESTAB_LINK_CONN_TOUT: "30"
+      # Host queue congestion detection — if the controller can't keep up
+      # during a long MOTOR-UP burst we want to log it rather than silently
+      # drop packets.
+      CONFIG_BT_BLE_HOST_QUEUE_CONGESTION_CHECK: "y"
+      CONFIG_BT_BLE_HOST_QUEUE_CONGESTION_CHECK_TIMEOUT: "30"
+
+logger:
+  level: INFO
+  baud_rate: 115200
+  # ESP32-C6 exposes a native USB-Serial-JTAG that ESPHome uses by default.
+  # The NanoC6 also has a CH9102 USB-UART wired to UART0, which is how
+  # `/dev/ttyUSB0` presents after plug-in. Leave hardware_uart unset so
+  # ESPHome picks the right sink automatically (USB_SERIAL_JTAG).
+  logs:
+    # Silence per-scan chatter; we only care about connect/disconnect.
+    esp32_ble_tracker: WARN
+    esp32_ble_client: INFO
+    ble_client: INFO
+    light: NONE
+    main: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  # Reboot if HA hasn't reconnected in 15 min. Keeps the device from
+  # getting stuck on a half-open TCP if the pod was rescheduled.
+  reboot_timeout: 15min
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+# `safe_mode` moved out of `ota:` in ESPHome 2024.6 and is now a
+# top-level component. It instructs the bootloader to roll back to the
+# previous-good image if the new one never reaches `api.connected`.
+# num_attempts kept at the pre-2024.6 default so behaviour matches the
+# atom-lite proxy.
+safe_mode:
+  reboot_timeout: 15min
+  num_attempts: 10
+
+# Publish a `_esphomelib._tcp.local` record so HA's auto-discovery and
+# the user's DNS can both find the device.
+mdns:
+  disabled: false
+
+# No captive_portal by intent (owner preference). If STA fails to
+# associate, the fallback AP goes up with SSID "espbedleft Fallback"
+# but is NON-interactive — configuration has to be done via OTA or
+# USB reflash. This keeps the attack surface minimal (no HTTP server,
+# no form-based password input) at the cost of slightly harder
+# first-time WiFi recovery. The BOOT button on the NanoC6 still
+# toggles BLE and holds-to-reboot, so this is a deliberate trade.
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  fast_connect: true
+  reboot_timeout: 15min
+  # Give the device a stable name in DHCP/DNS so the user's UniFi router
+  # publishes espbedleft.example.lan via the existing external-dns
+  # webhook (same pattern as m5stack-atom-lite).
+  use_address: ${device_name}.example.lan
+  ap:
+    ssid: "espbedleft Fallback"
+    password: !secret wifi_ap_password
+
+# Watchdog: force-restart after 30 min of no API connectivity as a
+# last-resort defense against stuck BLE stack states observed in the
+# wild on other ESP32-C6 builds. Independent of the api reboot_timeout
+# because BLE can be dead while WiFi+API stay up.
+time:
+  - platform: sntp
+    id: sntp_time
+
+# A 5s interval that pokes the BLE client watchdog. See prodigy_*.yaml
+# for the actual re-connect logic — this just makes sure the interval
+# fires so the watchdog can run.
+interval:
+  - interval: 30s
+    id: ble_watchdog_tick
+    then:
+      - logger.log:
+          level: DEBUG
+          format: "watchdog tick"

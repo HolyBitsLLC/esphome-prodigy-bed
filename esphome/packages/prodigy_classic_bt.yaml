@@ -1,0 +1,267 @@
+# ============================================================================
+# packages/prodigy_classic_bt.yaml
+#
+# Leggett & Platt Prodigy 2.0 via Bluetooth Classic SPP.
+#
+# This package uses a custom ESPHome component (prodigy_classic_bt) that
+# implements the FurniBus protocol over an RFCOMM/SPP serial connection.
+# The original ESP32 (ATOM Lite, DevKitV1) is required — only it has
+# the Classic BT radio.
+#
+# Protocol: 8-byte FurniBus packets at 100ms intervals.
+# See docs/FURNIBUS_PROTOCOL.md for full details.
+# ============================================================================
+
+external_components:
+  - source:
+      type: local
+      path: esphome/components
+
+prodigy_classic_bt:
+  id: prodigy_bed
+  mac_address: "${bed_mac}"
+  pin_code: "${bed_pin}"
+  auto_reconnect: false
+
+# Diagnostic sensor so the status LED + HA can show link state.
+binary_sensor:
+  - platform: template
+    id: bed_bt_connected
+    name: "Bed BT Connected"
+    device_class: connectivity
+
+# Poll the custom component's connection state into the template sensor.
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          id(bed_bt_connected).publish_state(id(prodigy_bed)->is_connected());
+
+# --------------------------------------------------------------------------
+# Globals for massage level tracking (same as BLE Okin variant).
+# --------------------------------------------------------------------------
+globals:
+  - id: massage_head_level_current
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: massage_foot_level_current
+    type: int
+    restore_value: true
+    initial_value: "0"
+
+# --------------------------------------------------------------------------
+# Script library — same contract as prodigy_okin.yaml / prodigy_gen2.yaml.
+#
+# Motor commands use send_keycode_sustained() which sends the keycode
+# every 100ms for N repetitions (~1s of motion), then sends DONE.
+# Presets use send_preset() which sends for 500ms.
+# --------------------------------------------------------------------------
+script:
+  # -------- Transport control -------------------------------------------
+  - id: cmd_bt_connect
+    then:
+      - lambda: |-
+          id(prodigy_bed)->connect();
+
+  - id: cmd_bt_disconnect
+    then:
+      - lambda: |-
+          id(prodigy_bed)->disconnect();
+
+  # -------- Presets -----------------------------------------------------
+  - id: cmd_preset_flat
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x08000000);  // KEY_FLAT
+
+  - id: cmd_preset_zerog
+    # Zero-G is Memory 1 on the Okin/Classic protocol.
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00001000);  // KEY_MEMORY1
+
+  - id: cmd_preset_antisnore
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00004000);  // KEY_SNORE
+
+  - id: cmd_preset_memory1
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00001000);  // KEY_MEMORY1
+
+  - id: cmd_preset_memory2
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00002000);  // KEY_MEMORY2
+
+  - id: cmd_preset_memory3
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00004000);  // KEY_SNORE / KEY_MEMORY3
+
+  - id: cmd_preset_memory4
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00008000);  // KEY_MEMORY4
+
+  # Saving a preset behaves like holding SET + the target memory key.
+  - id: cmd_program_memory1
+    mode: restart
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00011000, 50);
+
+  - id: cmd_program_memory2
+    mode: restart
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00012000, 50);
+
+  - id: cmd_program_memory3
+    mode: restart
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00014000, 50);
+
+  - id: cmd_program_memory4
+    mode: restart
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00018000, 50);
+
+  # -------- Motor motion (sustained send for ~1s) -----------------------
+  - id: cmd_head_up
+    mode: restart
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00000001, 20);  // HEAD_UP
+
+  - id: cmd_head_down
+    mode: restart
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00000002, 20);  // HEAD_DOWN
+
+  - id: cmd_foot_up
+    mode: restart
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00000004, 20);  // FOOT_UP
+
+  - id: cmd_foot_down
+    mode: restart
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_keycode_sustained(0x00000008, 20);  // FOOT_DOWN
+
+  - id: cmd_stop
+    mode: restart
+    then:
+      - lambda: |-
+          id(prodigy_bed)->send_keycode(0x00000000);  // KEY_DONE
+
+  # -------- Massage (step-based, same as Okin BLE) ----------------------
+  - id: cmd_massage_head_step_up
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00000800);  // MASSAGE_PROG_UP
+
+  - id: cmd_massage_head_step_down
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00800000);  // LIGHT_DOWN (overloaded as massage head down)
+
+  - id: cmd_massage_foot_step_up
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00000400);  // MASSAGE_PROG_DOWN (foot up)
+
+  - id: cmd_massage_foot_step_down
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x01000000);  // LIGHT_UP (overloaded as massage foot down)
+
+  - id: cmd_massage_generic_step
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00000100);  // MASSAGE_POWER
+
+  # Level-targeted massage (cycles step-up to reach target).
+  - id: _massage_head_goto
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - while:
+          condition:
+            lambda: 'return id(massage_head_level_current) != target;'
+          then:
+            - script.execute: cmd_massage_head_step_up
+            - delay: 500ms
+            - lambda: |-
+                id(massage_head_level_current) =
+                    (id(massage_head_level_current) + 1) % 4;
+
+  - id: _massage_foot_goto
+    mode: restart
+    parameters:
+      target: int
+    then:
+      - while:
+          condition:
+            lambda: 'return id(massage_foot_level_current) != target;'
+          then:
+            - script.execute: cmd_massage_foot_step_up
+            - delay: 500ms
+            - lambda: |-
+                id(massage_foot_level_current) =
+                    (id(massage_foot_level_current) + 1) % 4;
+
+  - id: cmd_massage_head_off
+    then: [{ script.execute: { id: _massage_head_goto, target: 0 } }]
+  - id: cmd_massage_head_low
+    then: [{ script.execute: { id: _massage_head_goto, target: 1 } }]
+  - id: cmd_massage_head_medium
+    then: [{ script.execute: { id: _massage_head_goto, target: 2 } }]
+  - id: cmd_massage_head_high
+    then: [{ script.execute: { id: _massage_head_goto, target: 3 } }]
+
+  - id: cmd_massage_foot_off
+    then: [{ script.execute: { id: _massage_foot_goto, target: 0 } }]
+  - id: cmd_massage_foot_low
+    then: [{ script.execute: { id: _massage_foot_goto, target: 1 } }]
+  - id: cmd_massage_foot_medium
+    then: [{ script.execute: { id: _massage_foot_goto, target: 2 } }]
+  - id: cmd_massage_foot_high
+    then: [{ script.execute: { id: _massage_foot_goto, target: 3 } }]
+
+  # -------- Under-bed lights --------------------------------------------
+  - id: cmd_lights_toggle
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x00020000);  // KEY_LIGHT_TOGGLE
+
+  # -------- Massage Wave Mode -------------------------------------------
+  - id: cmd_massage_wave_toggle
+    then:
+      - script.execute: ensure_bt_connected
+      - lambda: |-
+          id(prodigy_bed)->send_preset(0x10000000);  // KEY_WAVE_SELECTOR

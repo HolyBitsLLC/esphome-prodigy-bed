@@ -1,0 +1,182 @@
+# ============================================================================
+# packages/ha_entities.yaml
+#
+# Home Assistant entity surface. Shared between the Okin and Gen2 variants:
+# each variant package provides a stable script vocabulary and this file
+# just binds those scripts to HA-visible entities over the native ESPHome
+# API.
+#
+# Required script contract that each variant MUST implement:
+#
+#   Presets:
+#     cmd_preset_flat, cmd_preset_zerog, cmd_preset_antisnore,
+#     cmd_preset_memory1, cmd_preset_memory2
+#
+#   Motion:
+#     cmd_head_up, cmd_head_down, cmd_foot_up, cmd_foot_down, cmd_stop
+#
+#   Massage head levels:
+#     cmd_massage_head_off, cmd_massage_head_low,
+#     cmd_massage_head_medium, cmd_massage_head_high
+#
+#   Massage foot levels:
+#     cmd_massage_foot_off, cmd_massage_foot_low,
+#     cmd_massage_foot_medium, cmd_massage_foot_high
+#
+#   Lights:
+#     cmd_lights_toggle
+#
+# The variant files also surface bed_ble_connected (binary_sensor) used
+# by the status LED package.
+# ============================================================================
+
+button:
+  - platform: template
+    name: "Bed BLE Connect Toggle"
+    id: btn_ble_connect_toggle
+    icon: mdi:bluetooth-connect
+    on_press:
+      - lambda: |-
+          auto *c = id(bed_ble_client);
+          if (c->state() == esphome::esp32_ble_tracker::ClientState::ESTABLISHED) {
+            c->disconnect();
+          } else {
+            c->set_enabled(true);
+          }
+
+  # -------- Presets -----------------------------------------------------
+  - platform: template
+    name: "Bed Preset Flat"
+    id: btn_preset_flat
+    icon: mdi:bed-empty
+    on_press: [script.execute: cmd_preset_flat]
+
+  - platform: template
+    name: "Bed Preset Zero-G"
+    id: btn_preset_zerog
+    icon: mdi:rotate-orbit
+    on_press: [script.execute: cmd_preset_zerog]
+
+  - platform: template
+    name: "Bed Preset Anti-Snore"
+    id: btn_preset_antisnore
+    icon: mdi:sleep
+    on_press: [script.execute: cmd_preset_antisnore]
+
+  - platform: template
+    name: "Bed Preset Memory 1"
+    id: btn_preset_memory1
+    icon: mdi:numeric-1-box
+    on_press: [script.execute: cmd_preset_memory1]
+
+  - platform: template
+    name: "Bed Preset Memory 2"
+    id: btn_preset_memory2
+    icon: mdi:numeric-2-box
+    on_press: [script.execute: cmd_preset_memory2]
+
+  # -------- Motion (nudge) ----------------------------------------------
+  - platform: template
+    name: "Bed Head Up"
+    id: btn_head_up
+    icon: mdi:arrow-up-bold-circle
+    on_press: [script.execute: cmd_head_up]
+
+  - platform: template
+    name: "Bed Head Down"
+    id: btn_head_down
+    icon: mdi:arrow-down-bold-circle
+    on_press: [script.execute: cmd_head_down]
+
+  - platform: template
+    name: "Bed Foot Up"
+    id: btn_foot_up
+    icon: mdi:arrow-up-bold-circle-outline
+    on_press: [script.execute: cmd_foot_up]
+
+  - platform: template
+    name: "Bed Foot Down"
+    id: btn_foot_down
+    icon: mdi:arrow-down-bold-circle-outline
+    on_press: [script.execute: cmd_foot_down]
+
+  - platform: template
+    name: "Bed Stop"
+    id: btn_stop
+    icon: mdi:stop-circle
+    on_press: [script.execute: cmd_stop]
+
+  # -------- Lights ------------------------------------------------------
+  - platform: template
+    name: "Bed Under-Bed Lights Toggle"
+    id: btn_lights_toggle
+    icon: mdi:lightbulb
+    on_press: [script.execute: cmd_lights_toggle]
+
+# -------- Massage levels as a dropdown --------------------------------
+select:
+  - platform: template
+    name: "Bed Massage Head"
+    id: sel_massage_head
+    options: ["Off", "Low", "Medium", "High"]
+    initial_option: "Off"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - if:
+          condition:
+            lambda: 'return x == "Off";'
+          then: [script.execute: cmd_massage_head_off]
+      - if:
+          condition:
+            lambda: 'return x == "Low";'
+          then: [script.execute: cmd_massage_head_low]
+      - if:
+          condition:
+            lambda: 'return x == "Medium";'
+          then: [script.execute: cmd_massage_head_medium]
+      - if:
+          condition:
+            lambda: 'return x == "High";'
+          then: [script.execute: cmd_massage_head_high]
+
+  - platform: template
+    name: "Bed Massage Foot"
+    id: sel_massage_foot
+    options: ["Off", "Low", "Medium", "High"]
+    initial_option: "Off"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - if:
+          condition:
+            lambda: 'return x == "Off";'
+          then: [script.execute: cmd_massage_foot_off]
+      - if:
+          condition:
+            lambda: 'return x == "Low";'
+          then: [script.execute: cmd_massage_foot_low]
+      - if:
+          condition:
+            lambda: 'return x == "Medium";'
+          then: [script.execute: cmd_massage_foot_medium]
+      - if:
+          condition:
+            lambda: 'return x == "High";'
+          then: [script.execute: cmd_massage_foot_high]
+
+# Uptime + version sensors for the HA "bed" device card.
+sensor:
+  - platform: uptime
+    name: "Bed Controller Uptime"
+  - platform: wifi_signal
+    name: "Bed Controller WiFi RSSI"
+    update_interval: 60s
+
+text_sensor:
+  - platform: version
+    name: "ESPHome Version"
+  - platform: template
+    name: "Firmware Version"
+    lambda: 'return {"${project_version}"};'
+    update_interval: never

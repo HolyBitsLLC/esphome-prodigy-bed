@@ -1,0 +1,256 @@
+# ============================================================================
+# packages/ha_entities_classic.yaml
+#
+# Home Assistant entity surface for BT Classic variant.
+# Same structure as ha_entities.yaml but does NOT declare bed_ble_connected
+# (the classic variant uses bed_bt_connected from prodigy_classic_bt.yaml).
+#
+# Required script contract (provided by prodigy_classic_bt.yaml):
+#   cmd_bt_connect, cmd_bt_disconnect,
+#   cmd_preset_flat, cmd_preset_zerog, cmd_preset_antisnore,
+#   cmd_preset_memory1, cmd_preset_memory2, cmd_preset_memory3,
+#   cmd_preset_memory4,
+#   cmd_program_memory1, cmd_program_memory2, cmd_program_memory3,
+#   cmd_program_memory4,
+#   cmd_head_up, cmd_head_down, cmd_foot_up, cmd_foot_down, cmd_stop,
+#   cmd_massage_head_off/low/medium/high,
+#   cmd_massage_foot_off/low/medium/high,
+#   cmd_lights_toggle
+# ============================================================================
+
+button:
+  # -------- Transport ---------------------------------------------------
+  # -------- Presets -----------------------------------------------------
+  - platform: template
+    name: "Bed Preset Flat"
+    id: btn_preset_flat
+    icon: mdi:bed-empty
+    on_press: [script.execute: cmd_preset_flat]
+
+  - platform: template
+    name: "Bed Preset Zero-G"
+    id: btn_preset_zerog
+    icon: mdi:rotate-orbit
+    on_press: [script.execute: cmd_preset_zerog]
+
+  - platform: template
+    name: "Bed Preset Memory 1"
+    id: btn_preset_memory1
+    icon: mdi:numeric-1-box
+    on_press: [script.execute: cmd_preset_memory1]
+
+  - platform: template
+    name: "Bed Preset Memory 2"
+    id: btn_preset_memory2
+    icon: mdi:numeric-2-box
+    on_press: [script.execute: cmd_preset_memory2]
+
+  - platform: template
+    name: "Bed Preset Memory 3"
+    id: btn_preset_memory3
+    icon: mdi:numeric-3-box
+    on_press: [script.execute: cmd_preset_memory3]
+
+  - platform: template
+    name: "Bed Preset Memory 4"
+    id: btn_preset_memory4
+    icon: mdi:numeric-4-box
+    on_press: [script.execute: cmd_preset_memory4]
+
+  - platform: template
+    name: "Bed Save To Memory 1"
+    id: btn_program_memory1
+    icon: mdi:content-save-outline
+    entity_category: config
+    on_press: [script.execute: cmd_program_memory1]
+
+  - platform: template
+    name: "Bed Save To Memory 2"
+    id: btn_program_memory2
+    icon: mdi:content-save-outline
+    entity_category: config
+    on_press: [script.execute: cmd_program_memory2]
+
+  - platform: template
+    name: "Bed Save To Memory 3"
+    id: btn_program_memory3
+    icon: mdi:content-save-outline
+    entity_category: config
+    on_press: [script.execute: cmd_program_memory3]
+
+  - platform: template
+    name: "Bed Save To Memory 4"
+    id: btn_program_memory4
+    icon: mdi:content-save-outline
+    entity_category: config
+    on_press: [script.execute: cmd_program_memory4]
+
+  # -------- Motion (nudge) ----------------------------------------------
+  - platform: template
+    name: "Bed Head Up (Hold)"
+    id: btn_head_up
+    icon: mdi:arrow-up-bold-circle
+    on_press: [script.execute: cmd_head_up]
+
+  - platform: template
+    name: "Bed Head Down"
+    id: btn_head_down
+    icon: mdi:arrow-down-bold-circle
+    on_press: [script.execute: cmd_head_down]
+
+  - platform: template
+    name: "Bed Foot Up"
+    id: btn_foot_up
+    icon: mdi:arrow-up-bold-circle-outline
+    on_press: [script.execute: cmd_foot_up]
+
+  - platform: template
+    name: "Bed Foot Down"
+    id: btn_foot_down
+    icon: mdi:arrow-down-bold-circle-outline
+    on_press: [script.execute: cmd_foot_down]
+
+  - platform: template
+    name: "Bed Stop"
+    id: btn_stop
+    icon: mdi:stop-circle
+    on_press: [script.execute: cmd_stop]
+
+
+switch:
+  # -------- Transport ---------------------------------------------------
+  - platform: template
+    name: "Bed Bluetooth Connection"
+    id: sw_bt_connection
+    icon: mdi:bluetooth
+    entity_category: config
+    optimistic: true
+    turn_on_action: [script.execute: cmd_bt_connect]
+    turn_off_action: [script.execute: cmd_bt_disconnect]
+
+  - platform: template
+    name: "Bed Preset Anti-Snore"
+    id: sw_preset_antisnore
+    icon: mdi:sleep
+    optimistic: true
+    turn_on_action: [script.execute: cmd_preset_antisnore]
+    turn_off_action: [script.execute: cmd_preset_flat]
+
+  - platform: template
+    name: "Bed Massage Wave Mode Toggle"
+    id: sw_massage_wave
+    icon: mdi:waves
+    optimistic: true
+    turn_on_action: [script.execute: cmd_massage_wave_toggle]
+    turn_off_action: [script.execute: cmd_massage_wave_toggle]
+
+  - platform: template
+    name: "Bed Massage Power Toggle"
+    id: sw_massage_power
+    icon: mdi:power
+    optimistic: true
+    turn_on_action: [script.execute: cmd_massage_generic_step]
+    turn_off_action: [script.execute: cmd_massage_generic_step]
+
+  # -------- Lights ------------------------------------------------------
+  - platform: template
+    name: "Bed Under-Bed Lights"
+    id: sw_lights_toggle
+    icon: mdi:lightbulb
+    optimistic: true
+    turn_on_action: [script.execute: cmd_lights_toggle]
+    turn_off_action: [script.execute: cmd_lights_toggle]
+
+# -------- Motion duration slider --------------------------------------
+# Controls how long each Head/Foot Up/Down press drives the motor.
+# Each repetition is ~100ms of motor drive on Classic BT, so the
+# motion scripts multiply this value by 10 to compute the rep count.
+number:
+  - platform: template
+    name: "Bed Motion Duration"
+    id: motion_duration_s
+    icon: mdi:timer-sand
+    optimistic: true
+    restore_value: true
+    initial_value: 1.0
+    min_value: 0.2
+    max_value: 10.0
+    step: 0.2
+    unit_of_measurement: "s"
+    mode: slider
+
+# -------- Massage levels as a dropdown --------------------------------
+select:
+  - platform: template
+    name: "Bed Massage Head"
+    id: sel_massage_head
+    options: ["Off", "Low", "Medium", "High"]
+    initial_option: "Off"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - if:
+          condition:
+            lambda: 'return x == "Off";'
+          then: [script.execute: cmd_massage_head_off]
+      - if:
+          condition:
+            lambda: 'return x == "Low";'
+          then: [script.execute: cmd_massage_head_low]
+      - if:
+          condition:
+            lambda: 'return x == "Medium";'
+          then: [script.execute: cmd_massage_head_medium]
+      - if:
+          condition:
+            lambda: 'return x == "High";'
+          then: [script.execute: cmd_massage_head_high]
+
+  - platform: template
+    name: "Bed Massage Foot"
+    id: sel_massage_foot
+    options: ["Off", "Low", "Medium", "High"]
+    initial_option: "Off"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - if:
+          condition:
+            lambda: 'return x == "Off";'
+          then: [script.execute: cmd_massage_foot_off]
+      - if:
+          condition:
+            lambda: 'return x == "Low";'
+          then: [script.execute: cmd_massage_foot_low]
+      - if:
+          condition:
+            lambda: 'return x == "Medium";'
+          then: [script.execute: cmd_massage_foot_medium]
+      - if:
+          condition:
+            lambda: 'return x == "High";'
+          then: [script.execute: cmd_massage_foot_high]
+
+# Uptime + version sensors for the HA "bed" device card.
+sensor:
+  - platform: uptime
+    name: "Bed Controller Uptime"
+  - platform: wifi_signal
+    name: "Bed Controller WiFi RSSI"
+    update_interval: 60s
+
+text_sensor:
+  - platform: version
+    name: "ESPHome Version"
+  - platform: template
+    name: "Firmware Version"
+    lambda: 'return {"${project_version}"};'
+    update_interval: never
+
+  - platform: wifi_info
+    ip_address:
+      name: "Bed Controller IP Address"
+      entity_category: diagnostic
+    ssid:
+      name: "Bed Controller SSID"
+      entity_category: diagnostic

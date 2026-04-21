@@ -1,0 +1,143 @@
+# ============================================================================
+# packages/status_led.yaml
+#
+# M5Stack NanoC6 onboard WS2812 (single LED on GPIO7) + the BOOT button on
+# GPIO9 are repurposed as a status indicator and a local "kick" control.
+#
+# State machine:
+#   red         no WiFi
+#   orange      WiFi up but HA API not connected
+#   yellow      API up but BLE client not connected to the bed
+#   green       everything connected (bed is remote-controllable)
+#   blue pulse  a bed command is in flight
+#
+# Button:
+#   short tap    toggle BLE connection (useful to hand control back to the
+#                physical remote without pulling USB)
+#   5s hold      reboot the device (safe_mode fallback)
+# ============================================================================
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_rgb
+    name: "Status LED"
+    pin: GPIO7              # NanoC6 datasheet: GPIO7 is the onboard SK6812
+    num_leds: 1
+    rgb_order: GRB
+    chipset: SK6812
+    default_transition_length: 0s
+    restore_mode: ALWAYS_OFF
+    gamma_correct: 1.0
+    color_correct: [30%, 30%, 30%, 30%]   # Dim — it's a bedroom.
+
+binary_sensor:
+  - platform: gpio
+    id: boot_btn
+    pin:
+      number: GPIO9         # NanoC6 BOOT button, active-low
+      mode: INPUT_PULLUP
+      inverted: true
+    name: "Boot Button"
+    on_multi_click:
+      - timing:
+          - ON for at most 1s
+          - OFF for at least 0.5s
+        then:
+          # Toggle the BLE connection. `bed_ble_client` is declared in
+          # prodigy_okin.yaml / prodigy_gen2.yaml.
+          - lambda: |-
+              auto *c = id(bed_ble_client);
+              if (c->state() == esphome::esp32_ble_tracker::ClientState::ESTABLISHED) {
+                ESP_LOGI("btn", "Short tap: disconnecting BLE");
+                c->disconnect();
+              } else {
+                ESP_LOGI("btn", "Short tap: forcing BLE connect");
+                c->set_enabled(true);
+              }
+      - timing:
+          - ON for at least 5s
+        then:
+          - button.press: restart_btn
+
+button:
+  - platform: restart
+    id: restart_btn
+    name: "Restart"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+      id: wifi_ip
+    mac_address:
+      name: "MAC Address"
+      id: wifi_mac
+    ssid:
+      name: "Connected SSID"
+      id: wifi_ssid_text
+    bssid:
+      name: "Connected BSSID"
+      id: wifi_bssid_text
+
+# Drive the RGB LED from composite state. Runs at 2 Hz so transitions
+# feel responsive without wasting cycles.
+interval:
+  - interval: 2s
+    then:
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - light.turn_on:
+                id: status_rgb
+                red: 1.0
+                green: 0.0
+                blue: 0.0
+                brightness: 100%
+          else:
+            - if:
+                condition:
+                  not:
+                    api.connected:
+                then:
+                  - light.turn_on:
+                      id: status_rgb
+                      red: 1.0
+                      green: 0.4
+                      blue: 0.0
+                      brightness: 100%
+                else:
+                  # WiFi + API up. Now check BLE link.
+                  - if:
+                      condition:
+                        lambda: |-
+                          return id(bed_ble_connected)->state;
+                      then:
+                        - light.turn_on:
+                            id: status_rgb
+                            red: 0.0
+                            green: 1.0
+                            blue: 0.0
+                            brightness: 100%
+                      else:
+                        - light.turn_on:
+                            id: status_rgb
+                            red: 1.0
+                            green: 1.0
+                            blue: 0.0
+                            brightness: 100%
+
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - logger.log:
+                format: "WiFi up - SSID=%s  BSSID=%s  IP=%s  MAC=%s"
+                args:
+                  - id(wifi_ssid_text).state.c_str()
+                  - id(wifi_bssid_text).state.c_str()
+                  - id(wifi_ip).state.c_str()
+                  - id(wifi_mac).state.c_str()
